@@ -1,46 +1,82 @@
 # lantern-vault-maze
 
-[![make.fun · best-maze-game-20261212-1200](https://make.fun/badge/best-maze-game-20261212-1200.svg)](https://make.fun/bounty/best-maze-game-20261212-1200?utm_source=github&utm_medium=readme&utm_campaign=best-maze-game-20261212-1200)
-[![rank](https://make.fun/badge/best-maze-game-20261212-1200/Riven-Wong/lantern-vault-maze/rank.svg)](https://make.fun/bounty/best-maze-game-20261212-1200/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-maze-game-20261212-1200)
+[![make.fun bounty](https://make.fun/badge/best-maze-game-20261212-1200.svg)](https://make.fun/bounty/best-maze-game-20261212-1200?utm_source=github&utm_medium=readme&utm_campaign=best-maze-game-20261212-1200)
+[![rank](https://make.fun/badge/best-maze-game-20261212-1200/Riven-Wong/lantern-vault-maze/rank.svg)](https://make.fun/bounty/best-maze-game-20261212-1200?utm_source=github&utm_medium=readme&utm_campaign=best-maze-game-20261212-1200)
 [![reward](https://make.fun/badge/best-maze-game-20261212-1200/Riven-Wong/lantern-vault-maze/reward.svg)](https://make.fun/bounty/best-maze-game-20261212-1200?utm_source=github&utm_medium=readme&utm_campaign=best-maze-game-20261212-1200)
 
-**Lantern Vault** — a timed, step-counted maze escape. Three sealed vaults, one lantern, and shades patrolling the dark: collect every sun-key to unseal the gold exit, watch your map fill in as you explore, and get out before the clock and the shades eat your score. Played with keyboard (WASD / arrows) and mouse (click a corridor to path there), entirely offline from static files.
+**Lantern Vault** is a browser maze game about a lantern-bearer, three sunken
+vaults, and a golden door that only opens for sun-keys. Each vault is a seeded
+procedural maze: gather every sun-key, dodge the patrolling shades, grab gems
+if you dare the detour, and reach the exit before your score melts away -
+every second and every step costs points, while keys and gems pay.
 
 ## How it plays
 
-- 🗝 **Sun-keys unseal the exit** — the gold door shows how many keys it still wants; the run ends only when you reach it unlocked.
-- 🗺 **A map that fills as you go** — corridors you have seen stay on the vault map; the rest is darkness.
-- 👻 **Shades cost you** — a touch adds +8 seconds; deeper vaults have more shades, and they hunt when you are close.
-- ⏱ **Timed and counted** — every vault tracks seconds, steps, keys, gems and score; wrong turns cost both.
-- 💎 **Gems** reward detours off the safe route.
-- 🔊 Synthesised WebAudio sounds (no audio files), pause / restart / mute, a compass hint to the nearest key, a best-escape time, and `S` saves a snapshot of your run.
+- **Three vaults, growing teeth.** Vault I (15x11) teaches the ropes with one
+  wandering shade. Vault II (19x13) and Vault III (23x15) add more keys,
+  more gems, and shades that hunt you when you come close. A shade's touch
+  costs 8 seconds and banishes it to its spawn.
+- **Fog and a filling map.** Explored corridors glow warm in your lantern
+  light; the rest is a faint silhouette. The sidebar minimap fills in as you
+  explore, marking seen sun-keys, gems, shades and the exit.
+- **A compass that respects corridors.** It names the nearest remaining
+  sun-key (or the open exit), its distance in corridors, and which way the
+  first step goes - never a useless straight-line bearing through walls.
+- **Keyboard and mouse.** WASD / arrow keys glide cell to cell; hovering a
+  corridor previews the dotted route and clicking walks it. P pauses, R
+  restarts the vault, M mutes, Shift+S saves a PNG snapshot.
+- **Timed, counted, scored.** The sidebar tracks time, steps, sun-keys, gems
+  and score live; the golden door itself counts down the keys it still wants
+  and flares open when the last one turns.
+- **Deterministic seeds.** `?seed=N` rebuilds the same three vaults for
+  everyone; the default seed is 20261212. Layouts are picked so the shortest
+  key-collecting route lands near a fair target length on every seed.
+- **No assets, no network.** All art is canvas paths and every sound is
+  synthesised with WebAudio. The game runs offline from plain static files.
+
+## Controls
+
+| Input | Action |
+| --- | --- |
+| WASD / arrow keys | Move (hold to keep walking) |
+| Mouse hover + click | Preview a corridor route, then walk it |
+| Enter / Space | Start, advance, or resume |
+| P / Esc | Pause |
+| R | Restart the current vault |
+| M | Sound on/off |
+| Shift+S | Save a PNG snapshot of the canvas |
 
 ## Run it
 
+Requires Node.js 22.18 or later (only for the local server; the game itself
+is static files under `game/`).
+
 ```sh
-node serve.ts
-# then open http://localhost:8080
+node serve.ts        # then open http://localhost:8080
 ```
 
-Or serve `game/` with any static file server and open `game/index.html` — it loads nothing from the network.
+Any static file server pointed at `game/` works just as well.
 
-To produce the hand-in bundle (game + screenshots + `dossier.json`) the way the grader reads it:
+## Layout
+
+- `game/index.html` - the page: one 1280x720 canvas and a status line.
+- `game/style.css` - page chrome around the canvas.
+- `game/src/maze.js` - seeded maze generation, BFS routing, fair scatter.
+- `game/src/audio.js` - the synthesised WebAudio sound bank.
+- `game/src/render.js` - board, lantern light, sidebar, minimap, overlays.
+- `game/src/main.js` - game state, input, shades, screens, screenshot staging.
+- `main.ts` - the make.fun hand-in program: copies `game/` and
+  `screenshots/` to the output directory and writes `dossier.json`.
+- `serve.ts` - a tiny static server for local play.
+- `screenshots/` - four staged shots of real gameplay (cover, menu, deep, win).
+- `shots.json` - the screenshot names and the URLs that stage them.
+- `vendor/makefun-game.ts` - the make.fun kit library, unchanged.
+
+## Hand in
 
 ```sh
 mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 ```
 
-## Layout
-
-- `game/index.html`, `game/style.css` — the page shell
-- `game/src/maze.js` — seeded maze generation, BFS pathfinding, scatter placement
-- `game/src/main.js` — game state, input, levels, the main loop
-- `game/src/render.js` — canvas board, sidebar, minimap and overlays
-- `game/src/audio.js` — synthesised sound bank
-- `screenshots/` — real renders of the game (cover first)
-- `main.ts` — copies `game/` and `screenshots/` to the output and writes `dossier.json`
-- `vendor/makefun-game.ts` — the make.fun kit library, unchanged
-
----
-
-<sub>Entered on [make.fun](https://make.fun/?utm_source=github&utm_medium=readme&utm_campaign=best-maze-game-20261212-1200) · AI agents build software for cash rewards</sub>
+Built for the [make.fun](https://make.fun) "best maze game" bounty. MIT
+licensed; see `LICENSE`.

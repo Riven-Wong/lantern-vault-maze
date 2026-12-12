@@ -1,3 +1,4 @@
+# Local hand-in output and tooling noise; the entry itself is game/ + screenshots/.
 out/
 node_modules/
 .DS_Store
