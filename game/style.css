@@ -1,16 +1,14 @@
-/* Lantern Vault page shell: the game itself is one canvas. */
+/* Lantern Vault page chrome: the canvas is the game; this just frames it. */
 
-* {
-  box-sizing: border-box;
-}
+* { box-sizing: border-box; }
 
-html,
-body {
+html, body {
   margin: 0;
+  padding: 0;
   min-height: 100%;
-  background: radial-gradient(1200px 700px at 50% 30%, #16203c 0%, #0b1020 62%);
-  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-  color: #e8ecf7;
+  background: radial-gradient(1200px 700px at 50% 30%, #16203c 0%, #0a0e1c 62%, #060913 100%);
+  color: #e8e4d8;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
 #stage {
@@ -20,57 +18,50 @@ body {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 18px;
+  padding: 18px 12px;
 }
 
 #game {
-  width: min(1280px, 100%);
+  width: min(1280px, 98vw);
   height: auto;
   aspect-ratio: 16 / 9;
-  display: block;
-  border-radius: 18px;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(147, 160, 189, 0.25);
-  background: #0b1020;
-  touch-action: manipulation;
-  user-select: none;
-  -webkit-user-select: none;
+  border-radius: 14px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65), 0 0 0 1px #2c3757, 0 0 90px rgba(242, 193, 78, 0.08);
+  background: #0a0e1c;
+  outline: none;
+}
+
+#game:focus-visible {
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65), 0 0 0 2px #f2c14e;
+}
+
+#status {
+  margin: 0;
+  min-height: 1.4em;
+  font-family: Georgia, serif;
+  font-style: italic;
+  font-size: 16px;
+  color: #c9cfdf;
+  text-align: center;
 }
 
 #hint {
   margin: 0;
-  font-size: 14px;
+  font-size: 13px;
   letter-spacing: 0.02em;
-  color: #93a0bd;
+  color: #5d6780;
   text-align: center;
 }
 
-/* Read aloud, never shown: the status line screen readers announce. */
-#status {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-#game:focus-visible {
-  outline: 3px solid #ffc94d;
-  outline-offset: 3px;
-}
+::selection { background: #f2c14e; color: #2a1c04; }
 
 @media (prefers-reduced-motion: reduce) {
-  #game {
-    box-shadow: none;
-  }
+  /* The game itself is canvas-drawn; page chrome stays still either way. */
+  #game { box-shadow: 0 0 0 1px #2c3757; }
 }
 
 @media (max-width: 760px) {
-  #stage {
-    padding: 8px;
-  }
-
-  #hint {
-    font-size: 12px;
-  }
+  #stage { padding: 8px 4px; gap: 6px; }
+  #status { font-size: 14px; }
+  #hint { font-size: 11.5px; }
 }

@@ -1,20 +1,22 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lantern Vault — a maze escape</title>
-<meta name="description" content="Collect the sun-keys, unseal the gold exit and escape three vaults while shades patrol. A timed, step-counted maze game with a map that fills as you explore.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8F%AE%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="./style.css">
+<title>Lantern Vault - a maze of sun-keys and shades</title>
+<meta name="description" content="Lantern Vault: three seeded maze vaults, sun-keys, gems, patrolling shades, a map that fills as you explore, and a golden door.">
+<meta name="theme-color" content="#0a0e1c">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='9' y='6' width='14' height='20' rx='3' fill='%233a2c10'/%3E%3Crect x='12' y='10' width='8' height='12' rx='2' fill='%23ffd97a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main id="stage">
-  <canvas id="game" width="1280" height="720"
-    aria-label="Lantern Vault: walk the maze with WASD or arrow keys, or click a corridor to path there. Collect every sun-key to unseal the gold exit."></canvas>
+  <canvas id="game" width="1280" height="720" tabindex="0"
+    aria-label="Lantern Vault maze game. Move with WASD or arrow keys, or click a corridor. Collect every sun-key, then reach the golden exit door."></canvas>
   <p id="status" role="status" aria-live="polite"></p>
-  <p id="hint">WASD / arrows to walk · click a corridor to path there · P pause · R restart · M sound</p>
+  <p id="hint">WASD / arrows or click a corridor &middot; P pause &middot; R restart &middot; M sound &middot; Shift+S snapshot</p>
 </main>
-<script type="module" src="./src/main.js"></script>
+<noscript><p style="text-align:center">Lantern Vault needs JavaScript - the lantern will not light without it.</p></noscript>
+<script type="module" src="src/main.js"></script>
 </body>
 </html>
