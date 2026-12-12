@@ -143,9 +143,13 @@ function setupLevel(index) {
     if (score <= 6) break;
   }
   const { maze, exit, keyCells, seed } = chosen;
-  const gemCells = scatterCells(maze, level.gems, start, seed + 2, 3).filter(
-    (c) => !(c.x === exit.x && c.y === exit.y),
-  );
+  const gemCells = scatterCells(maze, level.gems + 4, start, seed + 2, 3)
+    .filter(
+      (c) =>
+        !(c.x === exit.x && c.y === exit.y) &&
+        !keyCells.some((k) => k.x === c.x && k.y === c.y),
+    )
+    .slice(0, level.gems);
   const shadeCells = scatterCells(maze, level.shades, start, seed + 3, 7);
 
   state.levelIndex = index;
@@ -574,7 +578,7 @@ function stageShot(kind) {
   say(
     kind === 'deep'
       ? '👻 Shades hunt here — keep moving!'
-      : '🗝 One sun-key down. The map is filling in…',
+      : '🗝 One sun-key down — map filling in…',
     999,
   );
   refreshHint();

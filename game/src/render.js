@@ -234,9 +234,9 @@ function drawExit(ctx, state, lay, now) {
   ctx.arc(cx, cy - h / 6, w / 2, Math.PI, 0);
   ctx.lineTo(cx + w / 2, cy + h / 2);
   ctx.closePath();
-  ctx.fillStyle = unlocked ? '#ffd97a' : '#4a4238';
+  ctx.fillStyle = unlocked ? '#ffd97a' : '#7a6547';
   ctx.fill();
-  ctx.strokeStyle = unlocked ? '#fff3c4' : '#8a7a5c';
+  ctx.strokeStyle = unlocked ? '#fff3c4' : '#d6b25e';
   ctx.lineWidth = 2.5;
   ctx.stroke();
   text(ctx, unlocked ? 'EXIT' : `🔒 ${state.keys.length - state.keysGot}`, cx, cy + h * 0.18, {
@@ -362,7 +362,7 @@ function drawPlayer(ctx, state, lay, now) {
 
 function drawMinimap(ctx, state) {
   const { maze, explored, player, exit } = state;
-  const box = { x: SIDE.x + 20, y: 336, w: SIDE.w - 40, h: 176 };
+  const box = { x: SIDE.x + 20, y: 354, w: SIDE.w - 40, h: 164 };
   panel(ctx, box.x - 6, box.y - 30, box.w + 12, box.h + 42, '#0d1322');
   text(ctx, '🗺  VAULT MAP — fills as you explore', box.x, box.y - 14, { size: 14, color: DIM, bold: true });
   const cell = Math.min(box.w / maze.cols, box.h / maze.rows);
@@ -431,7 +431,7 @@ function drawSidebar(ctx, state) {
     missing <= 0
       ? '✨ Exit open — run for the gold door!'
       : `🗝 ${missing} sun-key${missing === 1 ? '' : 's'} still seal${missing === 1 ? 's' : ''} the exit.`;
-  text(ctx, goal, x, SIDE.y + 266, { size: 16, color: TEAL, bold: true });
+  text(ctx, goal, x, SIDE.y + 262, { size: 16, color: TEAL, bold: true });
   if (state.hint) {
     const arrows = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗'];
     const arrow = arrows[Math.round(((state.hint.angle % (Math.PI * 2)) / (Math.PI / 4)) + 8) % 8];
@@ -439,7 +439,7 @@ function drawSidebar(ctx, state) {
       ctx,
       `🧭 Nearest ${state.hint.label}: ${arrow}  ${state.hint.dist} steps by corridor`,
       x,
-      SIDE.y + 290,
+      SIDE.y + 284,
       { size: 15, color: DIM },
     );
   }
@@ -448,7 +448,7 @@ function drawSidebar(ctx, state) {
 
   if (state.message) {
     text(ctx, state.message, SIDE.x + SIDE.w / 2, SIDE.y + SIDE.h - 128, {
-      size: 16,
+      size: 14.5,
       color: GOLD,
       bold: true,
       align: 'center',
