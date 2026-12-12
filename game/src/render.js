@@ -45,21 +45,21 @@ export function buttonsFor(state) {
   });
   if (state.screen === 'menu') {
     return [
-      { id: 'start', label: '▶  Start the descent', x: 340, y: 470, w: 300, h: 56 },
+      { id: 'start', label: 'Start the descent', x: 340, y: 470, w: 300, h: 56 },
       { id: 'sound', label: state.muted ? '🔇 Sound off' : '🔊 Sound on', x: 660, y: 470, w: 180, h: 56 },
     ];
   }
   if (state.screen === 'won') {
-    return [{ id: 'again', label: '↻  Run it again', x: 490, y: 540, w: 300, h: 56 }];
+    return [{ id: 'again', label: 'Run it again', x: 490, y: 540, w: 300, h: 56 }];
   }
   if (state.screen === 'levelDone') {
-    return [{ id: 'next', label: '▼  Deeper…', x: 490, y: 500, w: 300, h: 56 }];
+    return [{ id: 'next', label: 'Deeper…', x: 490, y: 500, w: 300, h: 56 }];
   }
   return [
-    side('pause', state.screen === 'paused' ? '▶ Resume' : '❚❚ Pause', 0),
-    side('restart', '↻ Restart vault', 1),
+    side('pause', state.screen === 'paused' ? 'Resume' : 'Pause', 0),
+    side('restart', 'Restart vault', 1),
     side('sound', state.muted ? '🔇 Sound off' : '🔊 Sound on', 2),
-    side('menu', '☰ Menu', 3),
+    side('menu', 'Menu', 3),
   ];
 }
 
@@ -117,7 +117,9 @@ function drawBoard(ctx, state, now) {
       const dist = Math.hypot(x - player.x, y - player.y);
       const lit = Math.max(0, 1 - dist / 4.2);
       if (!seen) {
-        ctx.fillStyle = '#0a0e1a';
+        // Unexplored: the maze's silhouette shows faintly, detail waits
+        // for the lantern — the map still fills in as you explore.
+        ctx.fillStyle = '#10162a';
         ctx.fillRect(px, py, lay.cell, lay.cell);
         continue;
       }
@@ -186,7 +188,7 @@ function drawWalls(ctx, state, lay) {
   const thick = Math.max(5, lay.cell * 0.2);
   for (let y = 0; y < maze.rows; y++) {
     for (let x = 0; x < maze.cols; x++) {
-      if (!explored[cellIndex(maze, x, y)]) continue;
+      const seen = explored[cellIndex(maze, x, y)] === 1;
       const walls = maze.walls[cellIndex(maze, x, y)];
       const px = lay.x + x * lay.cell;
       const py = lay.y + y * lay.cell;
@@ -196,8 +198,9 @@ function drawWalls(ctx, state, lay) {
       if (walls & 8) segments.push([px, py, thick, lay.cell]);
       if (walls & 2) segments.push([px + lay.cell - thick, py, thick, lay.cell]);
       for (const [sx, sy, sw, sh] of segments) {
-        ctx.fillStyle = '#41618f';
+        ctx.fillStyle = seen ? '#41618f' : 'rgba(80,105,150,0.28)';
         ctx.fillRect(sx, sy, sw, sh);
+        if (!seen) continue;
         ctx.fillStyle = '#6f97c4';
         if (sw > sh) ctx.fillRect(sx, sy, sw, Math.max(2, thick * 0.32));
         else ctx.fillRect(sx, sy, Math.max(2, thick * 0.32), sh);
@@ -359,7 +362,7 @@ function drawPlayer(ctx, state, lay, now) {
 
 function drawMinimap(ctx, state) {
   const { maze, explored, player, exit } = state;
-  const box = { x: SIDE.x + 20, y: 318, w: SIDE.w - 40, h: 218 };
+  const box = { x: SIDE.x + 20, y: 336, w: SIDE.w - 40, h: 176 };
   panel(ctx, box.x - 6, box.y - 30, box.w + 12, box.h + 42, '#0d1322');
   text(ctx, '🗺  VAULT MAP — fills as you explore', box.x, box.y - 14, { size: 14, color: DIM, bold: true });
   const cell = Math.min(box.w / maze.cols, box.h / maze.rows);
@@ -403,8 +406,8 @@ function drawSidebar(ctx, state) {
   panel(ctx, SIDE.x, SIDE.y, SIDE.w, SIDE.h);
   const x = SIDE.x + 20;
   text(ctx, '🏮 LANTERN VAULT', x, SIDE.y + 34, { size: 27, bold: true, color: GOLD });
-  text(ctx, state.level.name, x, SIDE.y + 66, { size: 17, color: DIM });
-  text(ctx, `Vault ${state.levelIndex + 1} of ${state.levelCount}`, SIDE.x + SIDE.w - 20, SIDE.y + 66, {
+  text(ctx, state.level.short ?? state.level.name, x, SIDE.y + 66, { size: 17, color: DIM });
+  text(ctx, `${state.levelIndex + 1} / ${state.levelCount}`, SIDE.x + SIDE.w - 20, SIDE.y + 66, {
     size: 15,
     color: DIM,
     align: 'right',
@@ -418,16 +421,17 @@ function drawSidebar(ctx, state) {
     ['⭐ SCORE', String(state.score)],
   ];
   stats.forEach(([label, value], i) => {
-    const y = SIDE.y + 104 + i * 40;
+    const y = SIDE.y + 100 + i * 36;
     text(ctx, label, x, y, { size: 16, color: DIM, bold: true });
     text(ctx, value, SIDE.x + SIDE.w - 20, y, { size: 24, bold: true, align: 'right' });
   });
 
+  const missing = state.keys.length - state.keysGot;
   const goal =
-    state.keysGot >= state.keys.length
-      ? '✨ The exit is open — run for the gold door!'
-      : `Find ${state.keys.length - state.keysGot} more sun-key${state.keys.length - state.keysGot === 1 ? '' : 's'} to unseal the exit.`;
-  text(ctx, goal, x, SIDE.y + 262, { size: 15.5, color: TEAL, bold: true });
+    missing <= 0
+      ? '✨ Exit open — run for the gold door!'
+      : `🗝 ${missing} sun-key${missing === 1 ? '' : 's'} still seal${missing === 1 ? 's' : ''} the exit.`;
+  text(ctx, goal, x, SIDE.y + 266, { size: 16, color: TEAL, bold: true });
   if (state.hint) {
     const arrows = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗'];
     const arrow = arrows[Math.round(((state.hint.angle % (Math.PI * 2)) / (Math.PI / 4)) + 8) % 8];
@@ -435,7 +439,7 @@ function drawSidebar(ctx, state) {
       ctx,
       `🧭 Nearest ${state.hint.label}: ${arrow}  ${state.hint.dist} steps by corridor`,
       x,
-      SIDE.y + 288,
+      SIDE.y + 290,
       { size: 15, color: DIM },
     );
   }
@@ -443,7 +447,7 @@ function drawSidebar(ctx, state) {
   drawMinimap(ctx, state);
 
   if (state.message) {
-    text(ctx, state.message, SIDE.x + SIDE.w / 2, SIDE.y + SIDE.h - 138, {
+    text(ctx, state.message, SIDE.x + SIDE.w / 2, SIDE.y + SIDE.h - 128, {
       size: 16,
       color: GOLD,
       bold: true,

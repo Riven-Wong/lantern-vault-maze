@@ -16,9 +16,9 @@ import {
 import { VIEW_H, VIEW_W, buttonsFor, cellAtPoint, drawGame } from './render.js';
 
 const LEVELS = [
-  { name: 'Vault I — The Sunken Antechamber', cols: 15, rows: 11, keys: 2, gems: 6, shades: 1, braid: 0.14 },
-  { name: 'Vault II — The Drowned Gallery', cols: 19, rows: 13, keys: 3, gems: 9, shades: 2, braid: 0.11 },
-  { name: 'Vault III — The Heart of the Vault', cols: 23, rows: 15, keys: 3, gems: 12, shades: 3, braid: 0.09 },
+  { name: 'Vault I — The Sunken Antechamber', short: 'Vault I · Antechamber', cols: 15, rows: 11, keys: 2, gems: 6, shades: 1, braid: 0.14 },
+  { name: 'Vault II — The Drowned Gallery', short: 'Vault II · Drowned Gallery', cols: 19, rows: 13, keys: 3, gems: 9, shades: 2, braid: 0.11 },
+  { name: 'Vault III — The Heart of the Vault', short: 'Vault III · The Heart', cols: 23, rows: 15, keys: 3, gems: 12, shades: 3, braid: 0.09 },
 ];
 
 const canvas = document.getElementById('game');
@@ -380,7 +380,7 @@ function saveSnapshot() {
 function update(dt, now) {
   if (state.message && now > state.messageUntil) state.message = '';
   if (state.penaltyFlash > 0) state.penaltyFlash = Math.max(0, state.penaltyFlash - dt * 1.6);
-  if (state.screen !== 'playing') return;
+  if (state.screen !== 'playing' || state.frozen) return;
   state.timeSec += dt;
   if (state.invulnerable > 0) state.invulnerable -= dt;
   updatePlayer(dt);
@@ -495,7 +495,9 @@ canvas.addEventListener('pointerdown', (event) => {
 });
 
 // Deterministic staged states for screenshots (?shot=cover|menu|deep|win).
+// Frozen: the timer and shades hold still so the shot is reproducible.
 function stageShot(kind) {
+  state.frozen = true;
   if (kind === 'menu') {
     setupLevel(0);
     state.screen = 'menu';
@@ -508,8 +510,23 @@ function stageShot(kind) {
     state.totalSteps = 864;
     state.totalGems = 21;
     state.bestTime = 372;
-    state.score = 5240;
+    state.timeSec = 148;
+    state.steps = 331;
+    state.keysGot = state.keys.length;
+    state.keys.forEach((key) => {
+      key.taken = true;
+    });
+    state.gemsGot = 5;
+    state.gems.forEach((gem, i) => {
+      gem.taken = i < 5;
+    });
+    state.player.x = state.exit.x;
+    state.player.y = state.exit.y;
+    state.player.cellX = state.exit.x;
+    state.player.cellY = state.exit.y;
     revealAround(state.maze.cols / 2, state.maze.rows / 2, 99);
+    refreshHint();
+    state.score = 5240;
     return;
   }
   const levelIndex = kind === 'deep' ? 2 : 1;
@@ -518,7 +535,8 @@ function stageShot(kind) {
   const start = { x: state.player.cellX, y: state.player.cellY };
   const route = [start, ...(findPath(state.maze, start, state.exit) ?? [])];
   const at = Math.floor(route.length * (kind === 'deep' ? 0.72 : 0.48));
-  for (let i = 0; i <= at; i++) revealAround(route[i].x, route[i].y, 3.3);
+  for (let i = 0; i <= at; i++) revealAround(route[i].x, route[i].y, 4.1);
+  for (const gem of state.gems) revealAround(gem.x, gem.y, 1.8);
   if (kind === 'deep') {
     for (const cell of route) revealAround(cell.x, cell.y, 2.6);
   }
@@ -559,6 +577,7 @@ function stageShot(kind) {
       : '🗝 One sun-key down. The map is filling in…',
     999,
   );
+  refreshHint();
   computeScore();
 }
 

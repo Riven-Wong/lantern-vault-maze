@@ -170,5 +170,12 @@ export function scatterCells(maze, count, avoid, seed, minGap = 4) {
     );
     if (!tooClose) picked.push({ x: cand.x, y: cand.y });
   }
+  // Second pass without the spacing rule so the count always fills.
+  for (const cand of candidates) {
+    if (picked.length >= count) break;
+    if (!picked.some((p) => p.x === cand.x && p.y === cand.y)) {
+      picked.push({ x: cand.x, y: cand.y });
+    }
+  }
   return picked;
 }
