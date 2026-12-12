@@ -1,0 +1,76 @@
+/* Lantern Vault page shell: the game itself is one canvas. */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: radial-gradient(1200px 700px at 50% 30%, #16203c 0%, #0b1020 62%);
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  color: #e8ecf7;
+}
+
+#stage {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px;
+}
+
+#game {
+  width: min(1280px, 100%);
+  height: auto;
+  aspect-ratio: 16 / 9;
+  display: block;
+  border-radius: 18px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(147, 160, 189, 0.25);
+  background: #0b1020;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#hint {
+  margin: 0;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  color: #93a0bd;
+  text-align: center;
+}
+
+/* Read aloud, never shown: the status line screen readers announce. */
+#status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+#game:focus-visible {
+  outline: 3px solid #ffc94d;
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #game {
+    box-shadow: none;
+  }
+}
+
+@media (max-width: 760px) {
+  #stage {
+    padding: 8px;
+  }
+
+  #hint {
+    font-size: 12px;
+  }
+}
