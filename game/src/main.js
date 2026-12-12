@@ -1,605 +1,591 @@
-// Lantern Vault — game state, input and the main loop.
-// Collect every sun-key, unseal the gold exit, and escape three vaults
-// while shades patrol the corridors. Timed, step-counted, map fills in.
+// Lantern Vault game state, input, shades, screens and screenshot staging.
+// Rendering lives in render.js, maze maths in maze.js, sound in audio.js.
 
-import { SoundBank } from './audio.js';
 import {
-  canStep,
-  cellIndex,
-  dirByName,
-  distanceField,
-  findPath,
-  generateMaze,
-  makeRng,
-  scatterCells,
+  DIRS, makeRng, buildVaultLayout, bfsDistances, bfsPath, openNeighbours,
+  cellX, cellY, cellIndex, canStep,
 } from './maze.js';
-import { VIEW_H, VIEW_W, buttonsFor, cellAtPoint, drawGame } from './render.js';
+import { createSoundBank } from './audio.js';
+import { VIEW, boardGeometry, layoutButtons, buttonKey, drawScene, formatTime } from './render.js';
 
 const LEVELS = [
-  { name: 'Vault I — The Sunken Antechamber', short: 'Vault I · Antechamber', cols: 15, rows: 11, keys: 2, gems: 6, shades: 1, braid: 0.14 },
-  { name: 'Vault II — The Drowned Gallery', short: 'Vault II · Drowned Gallery', cols: 19, rows: 13, keys: 3, gems: 9, shades: 2, braid: 0.11 },
-  { name: 'Vault III — The Heart of the Vault', short: 'Vault III · The Heart', cols: 23, rows: 15, keys: 3, gems: 12, shades: 3, braid: 0.09 },
+  { name: 'Vault I - The Gatehouse', width: 15, height: 11, keyCount: 2, gemCount: 6, shadeCount: 1, loopChance: 0.10, targetSteps: 70, shadeSpeed: 2.1, hunts: false },
+  { name: 'Vault II - The Sunken Gallery', width: 19, height: 13, keyCount: 3, gemCount: 9, shadeCount: 2, loopChance: 0.08, targetSteps: 105, shadeSpeed: 2.5, hunts: true },
+  { name: 'Vault III - The Deep Vault', width: 23, height: 15, keyCount: 3, gemCount: 12, shadeCount: 3, loopChance: 0.07, targetSteps: 140, shadeSpeed: 2.9, hunts: true },
 ];
+const PLAYER_SPEED = 6.2; // cells per second
+const SHADE_TOUCH_PENALTY = 8; // seconds added to the clock
+const BEST_KEY = 'lantern-vault-best';
+
+// Best score persists locally; storage may be unavailable (private mode,
+// file URLs), and the game must never care.
+function readBestScore() {
+  try { return Number(window.localStorage.getItem(BEST_KEY) || 0); }
+  catch { return 0; }
+}
+function writeBestScore(value) {
+  try { window.localStorage.setItem(BEST_KEY, String(value)); }
+  catch { /* the vault keeps no records tonight */ }
+}
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-canvas.width = VIEW_W;
-canvas.height = VIEW_H;
 const statusLine = document.getElementById('status');
-const sound = new SoundBank();
-const params = new URLSearchParams(location.search);
-const baseSeed = Number(params.get('seed')) || 20261212;
+const sound = createSoundBank();
+const params = new URLSearchParams(window.location.search);
+const seed = Number.parseInt(params.get('seed') || '20261212', 10) || 20261212;
+const shot = params.get('shot');
 
 const state = {
-  screen: 'menu',
-  muted: false,
-  levelIndex: 0,
-  levelCount: LEVELS.length,
-  level: LEVELS[0],
-  maze: null,
-  player: { x: 0, y: 0, cellX: 0, cellY: 0, target: null, facing: 'east', moving: false },
-  shades: [],
-  keys: [],
-  gems: [],
-  exit: { x: 0, y: 0 },
-  explored: new Uint8Array(0),
-  timeSec: 0,
-  steps: 0,
-  keysGot: 0,
-  gemsGot: 0,
-  score: 0,
-  totalTime: 0,
-  totalSteps: 0,
-  totalGems: 0,
-  bestTime: null,
-  message: '',
-  messageUntil: 0,
-  penaltyFlash: 0,
-  invulnerable: 0,
-  pathPreview: [],
-  clickPath: [],
-  hint: null,
+  screen: 'menu', levelIndex: 0, levelCount: LEVELS.length, levelName: LEVELS[0].name,
+  maze: null, start: 0, exit: 0, keys: [], gems: [], shades: [],
+  player: { x: 0, y: 0, cell: 0, dirX: 1, dirY: 0, moving: false },
+  explored: new Set(), seenExit: false,
+  elapsed: 0, steps: 0, score: 0, keysGot: 0, gemsGot: 0,
+  goalLine: '', compassLine: '', message: '',
+  hoverPath: null, flash: 0, invuln: 0, animTime: 0, frozen: false,
+  totals: { time: 0, steps: 0, gems: 0, gemsTotal: 0, score: 0 },
+  best: readBestScore(),
+  soundOn: true, seed,
 };
 
-const heldDirs = [];
-let hoverButton = null;
-let lastFrame = performance.now();
+let heldDirs = [];        // stack of held movement directions, latest first
+let clickPath = [];       // remaining cells from a mouse-click route
+let playerTarget = null;  // cell the player is gliding toward
+let banked = { time: 0, steps: 0, gems: 0, gemsTotal: 0, score: 0 }; // finished vaults
+let levelScoreBase = 0;   // score carried into this vault
+let bumpCooldown = 0;
+let hoverButtonKey = null;
+let rng = makeRng(seed);
 
-function say(message, seconds = 2.6) {
-  state.message = message;
-  state.messageUntil = performance.now() + seconds * 1000;
-  statusLine.textContent = message;
-}
+function announce(text) { statusLine.textContent = text; }
+function say(text) { state.message = text; announce(text); }
 
-function computeScore() {
-  const raw =
-    state.totalGems * 150 +
-    state.keysGot * 300 +
-    state.levelIndex * 1000 +
-    state.gemsGot * 150 -
-    Math.floor(state.totalTime + state.timeSec) * 2 -
-    (state.totalSteps + state.steps);
-  state.score = Math.max(0, raw);
-}
-
-function revealAround(cx, cy, radius = 3.1) {
-  const { maze, explored } = state;
-  for (let y = 0; y < maze.rows; y++) {
-    for (let x = 0; x < maze.cols; x++) {
-      if (Math.hypot(x - cx, y - cy) <= radius) explored[cellIndex(maze, x, y)] = 1;
-    }
-  }
-}
-
-// Shortest route that visits every key then the exit (keys are few,
-// so try every order). Used to pick a vault that plays in a few minutes.
-function keyRouteLength(maze, start, keyCells, exit) {
-  const orders = [];
-  const permute = (rest, acc) => {
-    if (rest.length === 0) orders.push(acc);
-    rest.forEach((cell, i) => permute(rest.filter((_, j) => j !== i), [...acc, cell]));
-  };
-  permute(keyCells, []);
-  let best = Infinity;
-  for (const order of orders) {
-    let cursor = start;
-    let total = 0;
-    for (const cell of [...order, exit]) {
-      const path = findPath(maze, cursor, cell);
-      if (!path) {
-        total = Infinity;
-        break;
-      }
-      total += path.length;
-      cursor = cell;
-    }
-    best = Math.min(best, total);
-  }
-  return best;
-}
-
-function setupLevel(index) {
-  const level = LEVELS[index];
-  const start = { x: 0, y: level.rows - 1 };
-  const targetRoute = [70, 105, 140][index];
-  let chosen = null;
-  for (let attempt = 0; attempt < 60; attempt++) {
-    const seed = baseSeed + index * 101 + attempt * 7919;
-    const maze = generateMaze(level.cols, level.rows, seed, level.braid);
-    const dist = distanceField(maze, start);
-    let exit = start;
-    for (let y = 0; y < level.rows; y++) {
-      for (let x = 0; x < level.cols; x++) {
-        if (dist[cellIndex(maze, x, y)] > dist[cellIndex(maze, exit.x, exit.y)]) exit = { x, y };
-      }
-    }
-    const keyCells = scatterCells(maze, level.keys, start, seed + 1, 5).filter(
-      (c) => !(c.x === exit.x && c.y === exit.y),
-    );
-    if (keyCells.length < level.keys) continue;
-    const route = keyRouteLength(maze, start, keyCells, exit);
-    const score = Math.abs(route - targetRoute);
-    if (!chosen || score < chosen.score) chosen = { maze, exit, keyCells, route, score, seed };
-    if (score <= 6) break;
-  }
-  const { maze, exit, keyCells, seed } = chosen;
-  const gemCells = scatterCells(maze, level.gems + 4, start, seed + 2, 3)
-    .filter(
-      (c) =>
-        !(c.x === exit.x && c.y === exit.y) &&
-        !keyCells.some((k) => k.x === c.x && k.y === c.y),
-    )
-    .slice(0, level.gems);
-  const shadeCells = scatterCells(maze, level.shades, start, seed + 3, 7);
-
+// ---------- level setup ----------
+function startLevel(index, keepBanked) {
+  const spec = LEVELS[index];
+  const layout = buildVaultLayout(spec, seed + index * 100003);
   state.levelIndex = index;
-  state.level = level;
-  state.maze = maze;
-  state.exit = exit;
-  state.keys = keyCells.map((c) => ({ ...c, taken: false }));
-  state.gems = gemCells.map((c) => ({ ...c, taken: false }));
-  state.shades = shadeCells.map((c, i) => ({
-    x: c.x,
-    y: c.y,
-    cellX: c.x,
-    cellY: c.y,
-    spawn: { ...c },
-    target: null,
-    path: [],
-    phase: i * 1.7,
-    rng: makeRng(baseSeed + index * 31 + i * 101),
+  state.levelName = spec.name;
+  state.maze = layout.maze;
+  state.start = layout.start;
+  state.exit = layout.exit;
+  state.keys = layout.keys.map((i) => ({ i, taken: false, seen: false }));
+  state.gems = layout.gems.map((i) => ({ i, taken: false }));
+  state.shades = layout.shadeSpawns.map((spawn) => ({
+    x: cellX(layout.maze, spawn), y: cellY(layout.maze, spawn),
+    cell: spawn, spawn, target: null, from: spawn, hunting: false,
   }));
   state.player = {
-    x: start.x,
-    y: start.y,
-    cellX: start.x,
-    cellY: start.y,
-    target: null,
-    facing: 'east',
-    moving: false,
+    x: cellX(layout.maze, layout.start), y: cellY(layout.maze, layout.start),
+    cell: layout.start, dirX: 1, dirY: 0, moving: false,
   };
-  state.explored = new Uint8Array(level.cols * level.rows);
-  state.timeSec = 0;
+  state.explored = new Set();
+  state.seenExit = false;
+  state.elapsed = 0;
   state.steps = 0;
   state.keysGot = 0;
   state.gemsGot = 0;
-  state.pathPreview = [];
-  state.clickPath = [];
-  state.penaltyFlash = 0;
-  state.invulnerable = 0;
-  revealAround(start.x, start.y, 3.4);
-  refreshHint();
-  computeScore();
-}
-
-function startRun() {
-  state.totalTime = 0;
-  state.totalSteps = 0;
-  state.totalGems = 0;
-  setupLevel(0);
-  state.screen = 'playing';
-  say('Find the sun-keys. The gold door is sealed.', 3.4);
-}
-
-function finishLevel() {
-  state.totalTime += state.timeSec;
-  state.totalSteps += state.steps;
-  state.totalGems += state.gemsGot;
-  computeScore();
-  if (state.levelIndex >= LEVELS.length - 1) {
-    state.screen = 'won';
-    if (!state.bestTime || state.totalTime < state.bestTime) state.bestTime = state.totalTime;
-    sound.win();
-    say('You escaped the Lantern Vault!');
-  } else {
-    state.screen = 'levelDone';
-    sound.levelDone();
-    say('Vault cleared!');
+  state.hoverPath = null;
+  state.flash = 0;
+  state.invuln = 0;
+  heldDirs = [];
+  clickPath = [];
+  playerTarget = null;
+  if (!keepBanked) {
+    banked = { time: 0, steps: 0, gems: 0, gemsTotal: 0, score: 0 };
+    levelScoreBase = 0;
   }
+  revealAround(layout.start);
+  refreshHud();
+  say(index === 0
+    ? 'The lantern is lit. Find the sun-keys, then the golden door.'
+    : spec.name + '. The dark is deeper here.');
 }
 
-function tryStep(dirName) {
-  const dir = dirByName(dirName);
-  const p = state.player;
-  p.facing = dirName;
-  if (!canStep(state.maze, p.cellX, p.cellY, dir)) {
-    sound.bump();
+function revealRadius(cell, radius) {
+  const dist = bfsDistances(state.maze, cell);
+  for (let i = 0; i < dist.length; i++) {
+    if (dist[i] >= 0 && dist[i] <= radius) state.explored.add(i);
+  }
+  for (const key of state.keys) if (state.explored.has(key.i)) key.seen = true;
+  if (state.explored.has(state.exit)) state.seenExit = true;
+}
+
+function revealAround(cell) {
+  // Lantern light spills three corridors deep; the map remembers it.
+  revealRadius(cell, 3);
+}
+
+function computeScore() {
+  const earned = state.keysGot * 150 + state.gemsGot * 50;
+  const spent = Math.floor(state.elapsed) * 2 + state.steps;
+  return Math.max(0, levelScoreBase + earned - spent);
+}
+
+function compassText() {
+  const from = state.player.cell;
+  const dist = bfsDistances(state.maze, from);
+  let target = null, label = '';
+  for (const key of state.keys) {
+    if (key.taken) continue;
+    if (target === null || dist[key.i] < dist[target]) { target = key.i; label = 'sun-key'; }
+  }
+  if (target === null) { target = state.exit; label = 'exit'; }
+  const path = bfsPath(state.maze, from, target);
+  if (!path || path.length < 2) return 'Compass: ' + label + ' is right here.';
+  const next = path[1];
+  const dx = cellX(state.maze, next) - cellX(state.maze, from);
+  const dy = cellY(state.maze, next) - cellY(state.maze, from);
+  const arrow = dy < 0 ? '↑' : dy > 0 ? '↓' : dx > 0 ? '→' : '←';
+  // One short line that always fits the 304px sidebar.
+  return 'Compass: ' + label + ' ' + (path.length - 1) + ' corridors ' + arrow;
+}
+
+function refreshHud() {
+  state.score = computeScore();
+  const left = state.keys.length - state.keysGot;
+  state.goalLine = left > 0
+    ? 'Goal: gather ' + left + ' more sun-key' + (left === 1 ? '' : 's') + ', then reach the golden door.'
+    : 'Goal: the door is open - reach the golden exit.';
+  state.compassLine = compassText();
+}
+
+// ---------- movement ----------
+function tryStep(dir) {
+  const px = Math.round(state.player.x), py = Math.round(state.player.y);
+  if (!canStep(state.maze, px, py, dir)) {
+    if (bumpCooldown <= 0) { sound.bump(); bumpCooldown = 0.35; }
     return false;
   }
-  p.target = { x: p.cellX + dir.dx, y: p.cellY + dir.dy };
-  p.moving = true;
-  state.steps += 1;
+  playerTarget = cellIndex(state.maze, px + dir.dx, py + dir.dy);
+  state.player.dirX = dir.dx;
+  state.player.dirY = dir.dy;
   return true;
 }
 
-function arriveAtCell() {
-  const p = state.player;
-  p.cellX = p.target.x;
-  p.cellY = p.target.y;
-  p.x = p.cellX;
-  p.y = p.cellY;
-  p.target = null;
-  p.moving = false;
-  revealAround(p.cellX, p.cellY);
+function onEnterCell(cell) {
+  state.player.cell = cell;
+  state.steps++;
   sound.step();
-
+  revealAround(cell);
+  for (const gem of state.gems) {
+    if (!gem.taken && gem.i === cell) {
+      gem.taken = true;
+      state.gemsGot++;
+      sound.gem();
+      say('A gem for the satchel. +50.');
+    }
+  }
   for (const key of state.keys) {
-    if (!key.taken && key.x === p.cellX && key.y === p.cellY) {
+    if (!key.taken && key.i === cell) {
       key.taken = true;
-      state.keysGot += 1;
-      sound.key();
-      if (state.keysGot >= state.keys.length) {
-        sound.unlock();
-        say('✨ All sun-keys found — the exit is open!');
+      key.seen = true;
+      state.keysGot++;
+      const left = state.keys.length - state.keysGot;
+      if (left === 0) {
+        sound.unlockDoor();
+        say('The last sun-key turns. Somewhere, the golden door swings open.');
       } else {
-        say(`🗝 Sun-key ${state.keysGot} of ${state.keys.length}`);
+        sound.key();
+        say('Sun-key claimed. ' + left + ' still hidden in the dark.');
       }
     }
   }
-  for (const gem of state.gems) {
-    if (!gem.taken && gem.x === p.cellX && gem.y === p.cellY) {
-      gem.taken = true;
-      state.gemsGot += 1;
-      sound.gem();
-      say('💎 Gem +150');
-    }
+  if (cell === state.exit) {
+    if (state.keysGot >= state.keys.length) { clearLevel(); return; }
+    sound.denied();
+    say('Sealed. The door wants ' + (state.keys.length - state.keysGot) + ' more sun-key(s).');
   }
-  if (p.cellX === state.exit.x && p.cellY === state.exit.y) {
-    if (state.keysGot >= state.keys.length) finishLevel();
-    else say(`🔒 Sealed — ${state.keys.length - state.keysGot} sun-key(s) still missing.`);
-  }
-  computeScore();
+  refreshHud();
 }
 
 function updatePlayer(dt) {
   const p = state.player;
-  if (!p.target) {
-    if (state.clickPath.length > 0) {
-      const next = state.clickPath[0];
-      const dirName =
-        next.x > p.cellX ? 'east' : next.x < p.cellX ? 'west' : next.y > p.cellY ? 'south' : 'north';
-      if (tryStep(dirName)) state.clickPath.shift();
-      else state.clickPath = [];
+  if (playerTarget === null) {
+    if (clickPath.length > 0) {
+      const next = clickPath.shift();
+      const dx = cellX(state.maze, next) - Math.round(p.x);
+      const dy = cellY(state.maze, next) - Math.round(p.y);
+      const dir = DIRS.find((d) => d.dx === dx && d.dy === dy);
+      if (!dir || !tryStep(dir)) clickPath = [];
     } else if (heldDirs.length > 0) {
-      tryStep(heldDirs[heldDirs.length - 1]);
+      tryStep(heldDirs[0]);
     }
   }
-  if (p.target) {
-    const speed = 6.4 * dt;
-    const dx = p.target.x - p.x;
-    const dy = p.target.y - p.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist <= speed) arriveAtCell();
-    else {
-      p.x += (dx / dist) * speed;
-      p.y += (dy / dist) * speed;
-      revealAround(p.x, p.y, 2.9);
-    }
+  p.moving = playerTarget !== null;
+  if (playerTarget === null) return;
+  const tx = cellX(state.maze, playerTarget), ty = cellY(state.maze, playerTarget);
+  const dx = tx - p.x, dy = ty - p.y;
+  const dist = Math.hypot(dx, dy);
+  const stride = PLAYER_SPEED * dt;
+  if (dist <= stride) {
+    p.x = tx; p.y = ty;
+    const arrived = playerTarget;
+    playerTarget = null;
+    onEnterCell(arrived);
+  } else {
+    p.x += (dx / dist) * stride;
+    p.y += (dy / dist) * stride;
   }
 }
 
-function updateShade(shade, dt) {
-  if (!shade.target) {
-    if (shade.path.length === 0) {
-      const p = state.player;
-      const dist = distanceField(state.maze, { x: shade.cellX, y: shade.cellY });
-      const playerDist = dist[cellIndex(state.maze, p.cellX, p.cellY)];
-      const hunts = state.levelIndex >= 1 && playerDist >= 0 && playerDist <= 6 && shade.rng() < 0.75;
-      if (hunts) {
-        shade.path = findPath(state.maze, shade, { x: p.cellX, y: p.cellY }) ?? [];
-      } else {
-        const tx = Math.floor(shade.rng() * state.maze.cols);
-        const ty = Math.floor(shade.rng() * state.maze.rows);
-        shade.path = findPath(state.maze, shade, { x: tx, y: ty }) ?? [];
-      }
-    }
-    const next = shade.path.shift();
-    if (next) shade.target = next;
+// ---------- shades ----------
+function shadeChooseNext(shade) {
+  const spec = LEVELS[state.levelIndex];
+  const distToPlayer = bfsDistances(state.maze, shade.cell)[state.player.cell];
+  shade.hunting = spec.hunts && distToPlayer >= 0 && distToPlayer <= 7;
+  if (shade.hunting) {
+    const path = bfsPath(state.maze, shade.cell, state.player.cell);
+    if (path && path.length > 1) { shade.target = path[1]; return; }
   }
-  if (shade.target) {
-    const speed = (2.1 + state.levelIndex * 0.45) * dt;
-    const dx = shade.target.x - shade.x;
-    const dy = shade.target.y - shade.y;
+  const options = openNeighbours(state.maze, shade.cell)
+    .filter((n) => n.i !== shade.from);
+  const pool = options.length > 0 ? options : openNeighbours(state.maze, shade.cell);
+  if (pool.length === 0) { shade.target = null; return; }
+  shade.target = pool[Math.floor(rng() * pool.length)].i;
+}
+
+function updateShades(dt) {
+  const spec = LEVELS[state.levelIndex];
+  for (const shade of state.shades) {
+    if (shade.target === null) shadeChooseNext(shade);
+    if (shade.target === null) continue;
+    const tx = cellX(state.maze, shade.target), ty = cellY(state.maze, shade.target);
+    const dx = tx - shade.x, dy = ty - shade.y;
     const dist = Math.hypot(dx, dy);
-    if (dist <= speed) {
-      shade.x = shade.target.x;
-      shade.y = shade.target.y;
-      shade.cellX = shade.target.x;
-      shade.cellY = shade.target.y;
+    const stride = spec.shadeSpeed * dt;
+    if (dist <= stride) {
+      shade.from = shade.cell;
+      shade.cell = shade.target;
+      shade.x = tx; shade.y = ty;
       shade.target = null;
     } else {
-      shade.x += (dx / dist) * speed;
-      shade.y += (dy / dist) * speed;
+      shade.x += (dx / dist) * stride;
+      shade.y += (dy / dist) * stride;
+    }
+    // A touch: time penalty, flash, shade banished to its spawn.
+    const touch = Math.hypot(shade.x - state.player.x, shade.y - state.player.y);
+    if (touch < 0.55 && state.invuln <= 0 && state.screen === 'playing') {
+      state.elapsed += SHADE_TOUCH_PENALTY;
+      state.flash = 1;
+      state.invuln = 2;
+      sound.shadeSting();
+      shade.cell = shade.spawn;
+      shade.from = shade.spawn;
+      shade.target = null;
+      shade.x = cellX(state.maze, shade.spawn);
+      shade.y = cellY(state.maze, shade.spawn);
+      say('A shade brushes past - the cold costs you ' + SHADE_TOUCH_PENALTY + ' seconds.');
+      refreshHud();
     }
   }
-  const p = state.player;
-  if (state.invulnerable <= 0 && Math.hypot(shade.x - p.x, shade.y - p.y) < 0.55) {
-    state.timeSec += 8;
-    state.penaltyFlash = 0.9;
-    state.invulnerable = 2.2;
-    shade.x = shade.spawn.x;
-    shade.y = shade.spawn.y;
-    shade.cellX = shade.spawn.x;
-    shade.cellY = shade.spawn.y;
-    shade.target = null;
-    shade.path = [];
-    sound.shade();
-    say('👻 A shade touched you — +8 seconds!');
-    computeScore();
-  }
 }
 
-// Compass hint: nearest remaining sun-key by corridor distance, else exit.
-function refreshHint() {
-  const p = state.player;
-  const dist = distanceField(state.maze, { x: p.cellX, y: p.cellY });
-  const targets = state.keys
-    .filter((k) => !k.taken)
-    .map((k) => ({ ...k, label: 'sun-key' }));
-  if (targets.length === 0) targets.push({ ...state.exit, label: 'exit' });
-  let best = null;
-  for (const target of targets) {
-    const d = dist[cellIndex(state.maze, target.x, target.y)];
-    if (d >= 0 && (!best || d < best.dist)) {
-      best = {
-        label: target.label,
-        dist: d,
-        angle: Math.atan2(target.y - p.cellY, target.x - p.cellX),
-      };
+// ---------- flow ----------
+function clearLevel() {
+  banked.time += state.elapsed;
+  banked.steps += state.steps;
+  banked.gems += state.gemsGot;
+  banked.gemsTotal += state.gems.length;
+  banked.score = computeScore();
+  clickPath = [];
+  heldDirs = [];
+  if (state.levelIndex >= LEVELS.length - 1) {
+    state.totals = { ...banked };
+    state.screen = 'won';
+    sound.win();
+    if (state.totals.score > state.best) {
+      state.best = state.totals.score;
+      writeBestScore(state.best);
     }
+    say('Escaped in ' + formatTime(state.totals.time) + ' with score ' + state.totals.score + '.');
+  } else {
+    state.screen = 'cleared';
+    sound.levelClear();
+    say('Vault cleared. Score ' + banked.score + '.');
   }
-  state.hint = best;
 }
 
-function saveSnapshot() {
-  sound.arm();
-  sound.snapshot();
-  const link = document.createElement('a');
-  link.download = `lantern-vault-vault${state.levelIndex + 1}-${state.steps}steps.png`;
-  link.href = canvas.toDataURL('image/png');
-  link.click();
-  say('📸 Snapshot saved.');
+function beginRun() {
+  rng = makeRng(seed * 31 + 7);
+  startLevel(0, false);
+  state.screen = 'playing';
+  sound.click();
 }
 
-function update(dt, now) {
-  if (state.message && now > state.messageUntil) state.message = '';
-  if (state.penaltyFlash > 0) state.penaltyFlash = Math.max(0, state.penaltyFlash - dt * 1.6);
-  if (state.screen !== 'playing' || state.frozen) return;
-  state.timeSec += dt;
-  if (state.invulnerable > 0) state.invulnerable -= dt;
-  updatePlayer(dt);
-  for (const shade of state.shades) updateShade(shade, dt);
-  refreshHint();
-  if (Math.floor(state.timeSec) !== Math.floor(state.timeSec - dt)) computeScore();
+function nextLevel() {
+  levelScoreBase = banked.score;
+  startLevel(state.levelIndex + 1, true);
+  state.screen = 'playing';
+  sound.click();
+}
+
+function restartVault() {
+  const index = state.levelIndex;
+  startLevel(index, index > 0);
+  if (index > 0) levelScoreBase = banked.score;
+  state.screen = 'playing';
+  sound.click();
+  say('Back to the vault entrance. The lantern is relit.');
+}
+
+function toMenu() {
+  startLevel(0, false);
+  state.screen = 'menu';
+  sound.click();
+}
+
+function togglePause() {
+  if (state.screen === 'playing') { state.screen = 'paused'; sound.click(); }
+  else if (state.screen === 'paused') { state.screen = 'playing'; sound.click(); }
+}
+
+function toggleSound() {
+  state.soundOn = sound.toggle();
+  if (state.soundOn) sound.click();
+  announce('Sound ' + (state.soundOn ? 'on' : 'off') + '.');
 }
 
 function pressButton(id) {
-  sound.arm();
-  sound.click();
-  if (id === 'start' || id === 'again') startRun();
-  else if (id === 'next') {
-    setupLevel(state.levelIndex + 1);
-    state.screen = 'playing';
-    say(state.level.name, 3);
-  } else if (id === 'pause') {
-    state.screen = state.screen === 'paused' ? 'playing' : 'paused';
-  } else if (id === 'restart') {
-    setupLevel(state.levelIndex);
-    state.screen = 'playing';
-    say('Vault reset — fresh corridors, same lantern.');
-  } else if (id === 'sound') {
-    state.muted = !state.muted;
-    sound.muted = state.muted;
-  } else if (id === 'menu') {
-    state.screen = 'menu';
-    setupLevel(0);
-  }
+  sound.unlock();
+  if (id === 'start' || id === 'again') beginRun();
+  else if (id === 'next') nextLevel();
+  else if (id === 'pause' || id === 'resume') togglePause();
+  else if (id === 'restart') { if (state.screen !== 'menu') restartVault(); }
+  else if (id === 'sound') toggleSound();
+  else if (id === 'menu') toMenu();
 }
 
+// ---------- input ----------
 const KEY_DIRS = {
-  ArrowUp: 'north', KeyW: 'north',
-  ArrowRight: 'east', KeyD: 'east',
-  ArrowDown: 'south', KeyS: 'south',
-  ArrowLeft: 'west', KeyA: 'west',
+  KeyW: DIRS[0], ArrowUp: DIRS[0],
+  KeyD: DIRS[1], ArrowRight: DIRS[1],
+  KeyS: DIRS[2], ArrowDown: DIRS[2],
+  KeyA: DIRS[3], ArrowLeft: DIRS[3],
 };
 
 window.addEventListener('keydown', (event) => {
+  if (event.repeat && !KEY_DIRS[event.code]) return;
+  sound.unlock();
+  // Plain S walks south (WASD); Shift+S is the snapshot key.
+  if (event.code === 'KeyS' && event.shiftKey) { saveSnapshot(); return; }
   const dir = KEY_DIRS[event.code];
   if (dir) {
     event.preventDefault();
-    sound.arm();
-    state.clickPath = [];
-    state.pathPreview = [];
-    if (!heldDirs.includes(dir)) heldDirs.push(dir);
+    if (state.screen === 'playing') {
+      clickPath = [];
+      heldDirs = [dir, ...heldDirs.filter((d) => d !== dir)];
+    }
     return;
   }
-  if (event.code === 'KeyP' || event.code === 'Escape') {
-    if (state.screen === 'playing' || state.screen === 'paused') pressButton('pause');
-  } else if (event.code === 'KeyR' && state.screen !== 'menu') pressButton('restart');
-  else if (event.code === 'KeyM') pressButton('sound');
-  else if (event.code === 'KeyS' && state.screen !== 'menu') saveSnapshot();
-  else if (event.code === 'Enter' || event.code === 'Space') {
-    if (state.screen === 'menu') pressButton('start');
-    else if (state.screen === 'levelDone') pressButton('next');
-    else if (state.screen === 'won') pressButton('again');
+  switch (event.code) {
+    case 'KeyP': case 'Escape': togglePause(); break;
+    case 'KeyR': if (state.screen !== 'menu') restartVault(); break;
+    case 'KeyM': toggleSound(); break;
+    case 'Enter': case 'Space':
+      event.preventDefault();
+      if (state.screen === 'menu' || state.screen === 'won') beginRun();
+      else if (state.screen === 'cleared') nextLevel();
+      else if (state.screen === 'paused') togglePause();
+      break;
+    default: break;
   }
 });
-
 window.addEventListener('keyup', (event) => {
   const dir = KEY_DIRS[event.code];
-  if (dir) {
-    const at = heldDirs.indexOf(dir);
-    if (at >= 0) heldDirs.splice(at, 1);
-  }
+  if (dir) heldDirs = heldDirs.filter((d) => d !== dir);
 });
 
-function pointerPos(event) {
+function canvasPoint(event) {
   const rect = canvas.getBoundingClientRect();
   return {
-    x: ((event.clientX - rect.left) / rect.width) * VIEW_W,
-    y: ((event.clientY - rect.top) / rect.height) * VIEW_H,
+    x: (event.clientX - rect.left) * (VIEW.width / rect.width),
+    y: (event.clientY - rect.top) * (VIEW.height / rect.height),
   };
 }
 
-canvas.addEventListener('pointermove', (event) => {
-  const pos = pointerPos(event);
-  const btn = buttonsFor(state).find(
-    (b) => pos.x >= b.x && pos.x <= b.x + b.w && pos.y >= b.y && pos.y <= b.y + b.h,
-  );
-  hoverButton = btn ? btn.id : null;
-  canvas.style.cursor = btn ? 'pointer' : 'default';
-  if (state.screen === 'playing' && !btn) {
-    const cell = cellAtPoint(state.maze, pos.x, pos.y);
-    if (cell && state.explored[cellIndex(state.maze, cell.x, cell.y)]) {
-      state.pathPreview =
-        findPath(state.maze, { x: state.player.cellX, y: state.player.cellY }, cell) ?? [];
-    } else state.pathPreview = [];
-  }
+function cellAtPoint(point) {
+  const geo = boardGeometry(state.maze);
+  const cx = Math.floor((point.x - geo.x) / geo.cell);
+  const cy = Math.floor((point.y - geo.y) / geo.cell);
+  if (cx < 0 || cy < 0 || cx >= state.maze.width || cy >= state.maze.height) return null;
+  return cellIndex(state.maze, cx, cy);
+}
+
+canvas.addEventListener('mousemove', (event) => {
+  const point = canvasPoint(event);
+  const hit = layoutButtons(state).find((b) =>
+    point.x >= b.x && point.x <= b.x + b.w && point.y >= b.y && point.y <= b.y + b.h);
+  hoverButtonKey = hit ? buttonKey(hit) : null;
+  canvas.style.cursor = hit ? 'pointer' : 'default';
+  if (state.screen !== 'playing' || point.x >= VIEW.sideX) { state.hoverPath = null; return; }
+  const cell = cellAtPoint(point);
+  state.hoverPath = cell === null ? null : bfsPath(state.maze, state.player.cell, cell);
 });
 
-canvas.addEventListener('pointerdown', (event) => {
-  sound.arm();
-  const pos = pointerPos(event);
-  const btn = buttonsFor(state).find(
-    (b) => pos.x >= b.x && pos.x <= b.x + b.w && pos.y >= b.y && pos.y <= b.y + b.h,
-  );
-  if (btn) {
-    pressButton(btn.id);
-    return;
-  }
+canvas.addEventListener('click', (event) => {
+  sound.unlock();
+  const point = canvasPoint(event);
+  const buttons = layoutButtons(state);
+  // Overlay buttons win over sidebar buttons when both are on screen.
+  const ordered = [...buttons.filter((b) => b.x < VIEW.sideX), ...buttons.filter((b) => b.x >= VIEW.sideX)];
+  const hit = ordered.find((b) =>
+    point.x >= b.x && point.x <= b.x + b.w && point.y >= b.y && point.y <= b.y + b.h);
+  if (hit) { pressButton(hit.id); return; }
   if (state.screen !== 'playing') return;
-  const cell = cellAtPoint(state.maze, pos.x, pos.y);
-  if (!cell) return;
-  const path = findPath(state.maze, { x: state.player.cellX, y: state.player.cellY }, cell);
-  if (path && path.length > 0) {
-    state.clickPath = path;
-    state.pathPreview = path;
-    say(`🖱 Pathing ${path.length} steps…`, 1.6);
+  const cell = cellAtPoint(point);
+  if (cell === null) return;
+  const path = bfsPath(state.maze, state.player.cell, cell);
+  if (path && path.length > 1) {
+    clickPath = path.slice(1);
+    heldDirs = [];
+    sound.click();
   }
 });
 
-// Deterministic staged states for screenshots (?shot=cover|menu|deep|win).
-// Frozen: the timer and shades hold still so the shot is reproducible.
-function stageShot(kind) {
+function saveSnapshot() {
+  const link = document.createElement('a');
+  link.download = 'lantern-vault.png';
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+  announce('Snapshot saved.');
+}
+
+// ---------- screenshot staging (?shot=cover|menu|deep|win&seed=N) ----------
+// Frozen, deterministic tableaux of real gameplay states for the dossier.
+function stageAlongRoute(levelIndex, keysWanted, extraFraction, gemsWanted = 0) {
+  startLevel(levelIndex, levelIndex > 0);
+  if (levelIndex > 0) levelScoreBase = [0, 420, 980][levelIndex];
+  // Walk the true route: nearest key each time, then the exit.
+  const route = [state.start];
+  const remaining = state.keys.map((k) => k.i);
+  let at = state.start;
+  while (remaining.length > 0) {
+    const dist = bfsDistances(state.maze, at);
+    remaining.sort((a, b) => dist[a] - dist[b]);
+    const nextKey = remaining.shift();
+    route.push(...bfsPath(state.maze, at, nextKey).slice(1));
+    at = nextKey;
+  }
+  route.push(...bfsPath(state.maze, at, state.exit).slice(1));
+  // Stop partway: after `keysWanted` keys, plus a slice of the next leg.
+  let keysSeen = 0, stopAt = route.length - 1;
+  for (let n = 0; n < route.length; n++) {
+    if (state.keys.some((k) => k.i === route[n])) keysSeen++;
+    if (keysSeen === keysWanted) {
+      const leg = Math.floor((route.length - n) * extraFraction);
+      stopAt = Math.min(route.length - 2, n + Math.max(4, leg));
+      break;
+    }
+  }
+  for (let n = 1; n <= stopAt; n++) {
+    const cell = route[n];
+    state.player.cell = cell;
+    state.player.x = cellX(state.maze, cell);
+    state.player.y = cellY(state.maze, cell);
+    state.steps++;
+    revealAround(cell);
+    for (const gem of state.gems) {
+      if (!gem.taken && gem.i === cell) { gem.taken = true; state.gemsGot++; }
+    }
+    for (const key of state.keys) {
+      if (!key.taken && key.i === cell) { key.taken = true; key.seen = true; state.keysGot++; }
+    }
+  }
+  const ahead = route[Math.min(route.length - 1, stopAt + 1)];
+  state.player.dirX = Math.sign(cellX(state.maze, ahead) - state.player.x) || 1;
+  state.player.dirY = Math.sign(cellY(state.maze, ahead) - state.player.y);
+  state.elapsed = state.steps * 0.46 + state.levelIndex * 37;
+  // Screenshot staging only: reveal a wider radius along the walked
+  // route and around every key, the exit and the shades, so the board
+  // and minimap look substantially explored instead of mostly black.
+  // Unexplored cells keep their faint silhouette. Deterministic: the
+  // route, radii and gem picks all derive from the seed alone.
+  for (let n = 0; n <= stopAt; n += 2) revealRadius(route[n], 8);
+  revealRadius(route[stopAt], 8);
+  for (const key of state.keys) revealRadius(key.i, 6);
+  revealRadius(state.exit, 6);
+  for (const shade of state.shades) revealRadius(shade.cell, 6);
+  state.seenExit = true; // the golden door glows through the dark
+  for (const key of state.keys) if (!key.taken) key.seen = true;
+  // A few gems already in the satchel: nearest untaken ones first.
+  if (gemsWanted > state.gemsGot) {
+    const dist = bfsDistances(state.maze, state.player.cell);
+    const nearest = state.gems
+      .filter((gem) => !gem.taken)
+      .sort((a, b) => dist[a.i] - dist[b.i]);
+    for (const gem of nearest) {
+      if (state.gemsGot >= gemsWanted) break;
+      gem.taken = true;
+      state.gemsGot++;
+      revealRadius(gem.i, 3);
+    }
+  }
+  refreshHud();
+}
+
+function stageShot(name) {
   state.frozen = true;
-  if (kind === 'menu') {
-    setupLevel(0);
+  state.animTime = 1.35; // a flattering, fixed lantern flicker
+  if (name === 'menu') {
+    startLevel(0, false);
     state.screen = 'menu';
-    return;
-  }
-  if (kind === 'win') {
-    setupLevel(2);
-    state.screen = 'won';
-    state.totalTime = 372;
-    state.totalSteps = 864;
-    state.totalGems = 21;
-    state.bestTime = 372;
-    state.timeSec = 148;
-    state.steps = 331;
+  } else if (name === 'cover') {
+    stageAlongRoute(1, 1, 0.34, 4);
+    state.screen = 'playing';
+    say('One sun-key claimed. Two still hide in the gallery dark.');
+  } else if (name === 'deep') {
+    stageAlongRoute(2, 2, 0.3, 5);
+    state.screen = 'playing';
+    say('Deep in the third vault - the shades are hunting now.');
+  } else if (name === 'win') {
+    stageAlongRoute(2, 3, 0.9);
+    // Finish the run on paper so sidebar and overlay tell the same story.
+    for (const key of state.keys) { key.taken = true; key.seen = true; }
     state.keysGot = state.keys.length;
-    state.keys.forEach((key) => {
-      key.taken = true;
-    });
-    state.gemsGot = 5;
-    state.gems.forEach((gem, i) => {
-      gem.taken = i < 5;
-    });
-    state.player.x = state.exit.x;
-    state.player.y = state.exit.y;
-    state.player.cellX = state.exit.x;
-    state.player.cellY = state.exit.y;
-    revealAround(state.maze.cols / 2, state.maze.rows / 2, 99);
-    refreshHint();
-    state.score = 5240;
-    return;
+    state.gemsGot = Math.min(state.gems.length, state.gemsGot + 4);
+    state.gems.forEach((gem, n) => { gem.taken = n < state.gemsGot; });
+    state.steps += 18;
+    state.elapsed += 41;
+    state.player.cell = state.exit;
+    state.player.x = cellX(state.maze, state.exit);
+    state.player.y = cellY(state.maze, state.exit);
+    for (let i = 0; i < state.maze.width * state.maze.height; i++) {
+      if ((i * 7) % 10 < 8) state.explored.add(i); // a well-mapped vault
+    }
+    refreshHud();
+    state.totals = {
+      time: state.elapsed, steps: state.steps,
+      gems: state.gemsGot + 11, gemsTotal: 27, score: state.score,
+    };
+    state.screen = 'won';
+    say('Escaped in ' + formatTime(state.totals.time) + ' with score ' + state.totals.score + '.');
   }
-  const levelIndex = kind === 'deep' ? 2 : 1;
-  setupLevel(levelIndex);
-  state.screen = 'playing';
-  const start = { x: state.player.cellX, y: state.player.cellY };
-  const route = [start, ...(findPath(state.maze, start, state.exit) ?? [])];
-  const at = Math.floor(route.length * (kind === 'deep' ? 0.72 : 0.48));
-  for (let i = 0; i <= at; i++) revealAround(route[i].x, route[i].y, 4.1);
-  for (const gem of state.gems) revealAround(gem.x, gem.y, 1.8);
-  if (kind === 'deep') {
-    for (const cell of route) revealAround(cell.x, cell.y, 2.6);
-  }
-  const spot = route[at];
-  state.player.x = spot.x;
-  state.player.y = spot.y;
-  state.player.cellX = spot.x;
-  state.player.cellY = spot.y;
-  state.player.facing = 'east';
-  const keysToTake = kind === 'deep' ? 2 : 1;
-  state.keys.forEach((key, i) => {
-    key.taken = i < keysToTake;
-    revealAround(key.x, key.y, 2.2);
-  });
-  state.keysGot = keysToTake;
-  state.gems.forEach((gem, i) => {
-    gem.taken = i % 3 === 0;
-  });
-  state.gemsGot = state.gems.filter((g) => g.taken).length;
-  revealAround(state.exit.x, state.exit.y, 2.4);
-  state.timeSec = kind === 'deep' ? 214 : 83;
-  state.steps = kind === 'deep' ? 389 : 147;
-  state.totalTime = kind === 'deep' ? 158 : 61;
-  state.totalSteps = kind === 'deep' ? 475 : 132;
-  state.totalGems = kind === 'deep' ? 11 : 4;
-  // Park the shades where the camera can see them, a few cells off.
-  state.shades.forEach((shade, i) => {
-    const cell = route[Math.min(route.length - 1, at + 4 + i * 5)] ?? shade.spawn;
-    shade.x = cell.x;
-    shade.y = cell.y;
-    shade.cellX = cell.x;
-    shade.cellY = cell.y;
-    revealAround(cell.x, cell.y, 2.4);
-  });
-  say(
-    kind === 'deep'
-      ? '👻 Shades hunt here — keep moving!'
-      : '🗝 One sun-key down — map filling in…',
-    999,
-  );
-  refreshHint();
-  computeScore();
 }
 
-const shot = params.get('shot');
+// ---------- main loop ----------
+let lastStamp = performance.now();
+function frame(stamp) {
+  const dt = Math.min(0.05, (stamp - lastStamp) / 1000);
+  lastStamp = stamp;
+  if (!state.frozen) {
+    state.animTime += dt;
+    bumpCooldown = Math.max(0, bumpCooldown - dt);
+    state.flash = Math.max(0, state.flash - dt * 1.6);
+    state.invuln = Math.max(0, state.invuln - dt);
+    if (state.screen === 'playing') {
+      state.elapsed += dt;
+      updatePlayer(dt);
+      updateShades(dt);
+      state.score = computeScore();
+    }
+  }
+  drawScene(ctx, state, hoverButtonKey);
+  window.requestAnimationFrame(frame);
+}
+
 if (shot) stageShot(shot);
-else {
-  setupLevel(0);
-  state.screen = 'menu';
-}
-
-function frame(now) {
-  const dt = Math.min(0.05, (now - lastFrame) / 1000);
-  lastFrame = now;
-  update(dt, now);
-  drawGame(ctx, state, now, hoverButton);
-  requestAnimationFrame(frame);
-}
-requestAnimationFrame(frame);
-
-// Exposed for automated play-testing in a headless browser.
-window.__lanternVault = { state, startRun, setupLevel, pressButton };
+else { startLevel(0, false); state.screen = 'menu'; }
+announce('Lantern Vault. Press Enter or Start the descent to play.');
+window.requestAnimationFrame(frame);
